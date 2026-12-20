@@ -8,7 +8,6 @@ import 'package:chewie/chewie.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:gal/gal.dart';
 import 'package:flutter_spinkit/flutter_spinkit.dart';
 
 void main() {
@@ -24,10 +23,9 @@ class AuraFilmApp extends StatelessWidget {
     return MaterialApp(
       title: 'AuraFilm AI',
       debugShowCheckedModeBanner: false,
-      // অটো ডিভাইসের থিম অনুসরণ করবে (System Theme Mode)
       themeMode: ThemeMode.system,
 
-      // ১. দুধের মতো ধবধবে ও রাজকীয় লাইট থিম (Light Theme)
+      // লাইট থিম
       theme: ThemeData(
         brightness: Brightness.light,
         scaffoldBackgroundColor: const Color(0xFFF8FAFC),
@@ -46,7 +44,7 @@ class AuraFilmApp extends StatelessWidget {
         ),
       ),
 
-      // ২. সিনেমাটিক অবসিডিয়ান ডার্ক থিম (Dark Theme)
+      // ডার্ক থিম
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF090D16),
@@ -497,17 +495,40 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
     if (widget.videoPath == null) return;
     setState(() => _isSaving = true);
     try {
-      await Gal.putVideo(widget.videoPath!, album: "AuraFilm AI");
+      final moviesDir = Directory('/storage/emulated/0/Movies/AuraFilm AI');
+      if (!await moviesDir.exists()) {
+        await moviesDir.create(recursive: true);
+      }
+      final filename = "aurafilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
+      await File(widget.videoPath!).copy("${moviesDir.path}/$filename");
+
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("✅ ভিডিও গ্যালারিতে 'AuraFilm AI' ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
+          const SnackBar(
+            content: Text("✅ ভিডিওটি Movies/AuraFilm AI ফোল্ডারে সেভ হয়েছে!"),
+            backgroundColor: Colors.green,
+          ),
         );
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("❌ গ্যালারিতে সেভ ব্যর্থ: $e"), backgroundColor: Colors.red),
-        );
+    } catch (_) {
+      try {
+        final dlDir = Directory('/storage/emulated/0/Download');
+        final filename = "aurafilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
+        await File(widget.videoPath!).copy("${dlDir.path}/$filename");
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("✅ ভিডিওটি Download ফোল্ডারে সেভ হয়েছে!"),
+              backgroundColor: Colors.green,
+            ),
+          );
+        }
+      } catch (err) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text("❌ সেভ ব্যর্থ: $err"), backgroundColor: Colors.red),
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
