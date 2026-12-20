@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_spinkit/flutter_spinkit.dart';
+import 'package:image_picker/image_picker.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -24,8 +25,6 @@ class AuraFilmApp extends StatelessWidget {
       title: 'AuraFilm AI',
       debugShowCheckedModeBanner: false,
       themeMode: ThemeMode.system,
-
-      // লাইট থিম
       theme: ThemeData(
         brightness: Brightness.light,
         scaffoldBackgroundColor: const Color(0xFFF8FAFC),
@@ -43,8 +42,6 @@ class AuraFilmApp extends StatelessWidget {
           systemOverlayStyle: SystemUiOverlayStyle.dark,
         ),
       ),
-
-      // ডার্ক থিম
       darkTheme: ThemeData(
         brightness: Brightness.dark,
         scaffoldBackgroundColor: const Color(0xFF090D16),
@@ -62,7 +59,6 @@ class AuraFilmApp extends StatelessWidget {
           systemOverlayStyle: SystemUiOverlayStyle.light,
         ),
       ),
-
       home: const ChatScreen(),
     );
   }
@@ -73,6 +69,7 @@ class ChatMessage {
   final String text;
   final String? videoUrl;
   final String? localVideoPath;
+  final String? selectedImagePath;
   final bool isLoading;
 
   ChatMessage({
@@ -80,6 +77,7 @@ class ChatMessage {
     required this.text,
     this.videoUrl,
     this.localVideoPath,
+    this.selectedImagePath,
     this.isLoading = false,
   });
 }
@@ -95,13 +93,14 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _promptController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<ChatMessage> _messages = [];
+  final ImagePicker _picker = ImagePicker();
 
   final String _backendUrl = "https://mparvezmosharof86-byte--pure-video-ai-fastapi-app.us-east.modal.run";
   String _deviceId = "loading...";
   String _userEmail = "user@aurafilm.ai";
   int _secondsLeft = 10;
-  int _selectedDuration = 10;
   bool _isGenerating = false;
+  File? _attachedImage;
 
   @override
   void initState() {
@@ -109,7 +108,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _initDeviceAndStatus();
     _messages.add(ChatMessage(
       isUser: false,
-      text: "স্বাগতম AuraFilm AI তে! 🎬\nআমি আপনার ভার্চুয়াল ভিডিও ডিরেক্টর। যেকোনো দৃশ্য বাংলায় বা ইংরেজিতে লিখুন, আমি সাউন্ডসহ আসল সিনেমাটিক ভিডিও তৈরি করে দেব!",
+      text: "স্বাগতম AuraFilm AI তে! 🎬\nআমি আপনার এআই ভিডিও ডিরেক্টর। যেকোনো দৃশ্য লিখুন অথবা নিচে 📷 ক্যামেরা বা গ্যালারি থেকে ছবি যুক্ত করুন—আমি আপনার প্রম্পট অনুযায়ী স্বয়ংক্রিয়ভাবে সাউন্ডসহ নিখুঁত সিনেমাটিক ভিডিও তৈরি করে দেব!",
     ));
   }
 
@@ -151,42 +150,162 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _generateVideo() async {
-    final prompt = _promptController.text.trim();
-    if (prompt.isEmpty || _isGenerating) return;
+  // ক্যামেরা, গ্যালারি বা ফাইল থেকে ছবি নেওয়ার বটমশিট
+  void _showMediaPickerSheet(BuildContext context, bool isDark) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF111827) : Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.grey.withOpacity(0.3), borderRadius: BorderRadius.circular(2))),
+                const SizedBox(height: 16),
+                Text("ছবি সিলেক্ট করুন (Image-to-Video)", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? Colors.white : Colors.black87)),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _buildMediaOption(
+                      icon: Icons.camera_alt_rounded,
+                      label: "ক্যামেরা",
+                      color: const Color(0xFF7C3AED),
+                      onTap: () => _pickImage(ImageSource.camera),
+                    ),
+                    _buildMediaOption(
+                      icon: Icons.photo_library_rounded,
+                      label: "গ্যালারি",
+                      color: const Color(0xFF4F46E5),
+                      onTap: () => _pickImage(ImageSource.gallery),
+                    ),
+                    _buildMediaOption(
+                      icon: Icons.folder_open_rounded,
+                      label: "ফাইল",
+                      color: const Color(0xFF059669),
+                      onTap: () => _pickImage(ImageSource.gallery),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
-    if (_secondsLeft < _selectedDuration) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text("আজকের ফ্রি ব্যালেন্স শেষ! বাকি আছে মাত্র $_secondsLeft সেকেন্ড।"),
-          backgroundColor: Colors.redAccent,
-        ),
-      );
+  Widget _buildMediaOption({required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
+    return GestureDetector(
+      onTap: () {
+        Navigator.pop(context);
+        onTap();
+      },
+      child: Column(
+        children: [
+          CircleAvatar(
+            radius: 28,
+            backgroundColor: color.withOpacity(0.15),
+            child: Icon(icon, color: color, size: 28),
+          ),
+          const SizedBox(height: 8),
+          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final XFile? file = await _picker.pickImage(source: source, imageQuality: 85);
+      if (file != null) {
+        setState(() {
+          _attachedImage = File(file.path);
+        });
+      }
+    } catch (e) {
+      debugPrint("Image picker error: $e");
+    }
+  }
+
+  // এআই প্রম্পট অনুযায়ী ডায়নামিক সেকেন্ড হিসাব করা
+  int _calculateNeededDuration(String prompt) {
+    final words = prompt.split(' ').length;
+    if (words > 25) return 10;
+    if (words > 12) return 8;
+    return 5;
+  }
+
+  Future<void> _handleSend() async {
+    final prompt = _promptController.text.trim();
+    if (prompt.isEmpty && _attachedImage == null) return;
+    if (_isGenerating) return;
+
+    final String finalPrompt = prompt.isEmpty ? "High quality realistic motion of the uploaded image" : prompt;
+    final int neededSeconds = _calculateNeededDuration(finalPrompt);
+
+    // স্মার্ট ক্রেডিট চেক
+    if (_secondsLeft <= 0) {
+      setState(() {
+        _messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
+        _messages.add(ChatMessage(
+          isUser: false,
+          text: "⚠️ আপনার আজকের ফ্রি ব্যালেন্স শেষ! নতুন কোটা পেতে কাল পর্যন্ত অপেক্ষা করুন অথবা আনলিমিটেড প্রিমিয়াম সাবস্ক্রিপশন নিন।",
+        ));
+      });
+      _promptController.clear();
+      _attachedImage = null;
+      _scrollToBottom();
       return;
     }
 
-    setState(() {
-      _isGenerating = true;
-      _messages.add(ChatMessage(isUser: true, text: prompt));
+    int durationToGenerate = neededSeconds;
+
+    // যদি প্রম্পট অনুযায়ী সময়ের চেয়ে ইউজারের ব্যালেন্স কম থাকে
+    if (neededSeconds > _secondsLeft) {
+      durationToGenerate = _secondsLeft;
+      _messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
       _messages.add(ChatMessage(
         isUser: false,
-        text: "আপনার সিনেমাটিক ভিডিও ও Meta অডিও তৈরি হচ্ছে... (A100 GPU সক্রিয়)",
+        text: "💡 আপনার দৃশ্যের জন্য $neededSeconds সেকেন্ড প্রয়োজন ছিল, কিন্তু আপনার ব্যালেন্সে বাকি আছে $_secondsLeft সেকেন্ড। তাই আমি আপনার সম্পূর্ণ বাকি $_secondsLeft সেকেন্ড ব্যবহার করে সর্বোচ্চ সুন্দর দৃশ্য তৈরি করছি...",
+      ));
+    } else {
+      _messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
+    }
+
+    final imageToSend = _attachedImage;
+    setState(() {
+      _isGenerating = true;
+      _messages.add(ChatMessage(
+        isUser: false,
+        text: "🎬 $durationToGenerate সেকেন্ডের সিনেমাটিক দৃশ্য ও Meta সাউন্ড তৈরি হচ্ছে...",
         isLoading: true,
       ));
       _promptController.clear();
+      _attachedImage = null;
     });
 
     _scrollToBottom();
 
     try {
+      String? uploadedImageUrl;
+      if (imageToSend != null) {
+        final bytes = await imageToSend.readAsBytes();
+        uploadedImageUrl = "data:image/jpeg;base64,${base64Encode(bytes)}";
+      }
+
       final res = await http.post(
         Uri.parse("$_backendUrl/generate"),
         headers: {"Content-Type": "application/json"},
         body: jsonEncode({
           "user_id": _deviceId,
           "user_email": _userEmail,
-          "prompt": prompt,
-          "duration_seconds": _selectedDuration,
+          "prompt": finalPrompt,
+          "image_url": uploadedImageUrl,
+          "duration_seconds": durationToGenerate,
         }),
       );
 
@@ -203,7 +322,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _secondsLeft = newBalance;
           _messages.add(ChatMessage(
             isUser: false,
-            text: "✅ আপনার ভিডিও সফলভাবে তৈরি হয়েছে!",
+            text: "✅ আপনার $durationToGenerate সেকেন্ডের ভিডিও সফলভাবে তৈরি হয়েছে!",
             videoUrl: videoUrl,
             localVideoPath: localPath,
           ));
@@ -331,7 +450,31 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
           ),
+          if (_attachedImage != null) _buildImagePreviewBar(isDark),
           _buildInputBar(isDark),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildImagePreviewBar(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Image.file(_attachedImage!, width: 44, height: 44, fit: BoxFit.cover),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text("ছবি যুক্ত হয়েছে (Image-to-Video রেডি)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 18, color: Colors.grey),
+            onPressed: () => setState(() => _attachedImage = null),
+          ),
         ],
       ),
     );
@@ -370,6 +513,13 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (msg.selectedImagePath != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.file(File(msg.selectedImagePath!), height: 120, width: double.infinity, fit: BoxFit.cover),
+              ),
+              const SizedBox(height: 8),
+            ],
             Text(msg.text, style: TextStyle(color: textColor, fontSize: 14, height: 1.4)),
             if (msg.isLoading) ...[
               const SizedBox(height: 12),
@@ -391,7 +541,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildInputBar(bool isDark) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF111827) : Colors.white,
         border: Border(top: BorderSide(color: isDark ? const Color(0xFF1F2937) : const Color(0xFFE2E8F0))),
@@ -399,26 +549,18 @@ class _ChatScreenState extends State<ChatScreen> {
       child: SafeArea(
         child: Row(
           children: [
-            GestureDetector(
-              onTap: () {
-                setState(() {
-                  _selectedDuration = _selectedDuration == 10 ? 5 : 10;
-                });
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            // ক্যামেরা / গ্যালারি বাটন
+            IconButton(
+              icon: Container(
+                padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: isDark ? const Color(0xFF1F2937) : const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF7C3AED).withOpacity(0.4)),
+                  shape: BoxShape.circle,
                 ),
-                child: Text(
-                  "$_selectedDuration s",
-                  style: const TextStyle(color: Color(0xFF7C3AED), fontSize: 12, fontWeight: FontWeight.bold),
-                ),
+                child: const Icon(Icons.add_a_photo_rounded, size: 20, color: Color(0xFF7C3AED)),
               ),
+              onPressed: () => _showMediaPickerSheet(context, isDark),
             ),
-            const SizedBox(width: 8),
             Expanded(
               child: TextField(
                 controller: _promptController,
@@ -430,17 +572,17 @@ class _ChatScreenState extends State<ChatScreen> {
                   filled: true,
                   fillColor: isDark ? const Color(0xFF1F2937) : const Color(0xFFF1F5F9),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: Color(0xFF7C3AED))),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: const BorderSide(color: Color(0xFF7C3AED))),
                 ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             IconButton(
               icon: _isGenerating
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED)))
                   : const Icon(Icons.send_rounded, color: Color(0xFF7C3AED)),
-              onPressed: _isGenerating ? null : _generateVideo,
+              onPressed: _isGenerating ? null : _handleSend,
             ),
           ],
         ),
@@ -504,10 +646,7 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("✅ ভিডিওটি Movies/AuraFilm AI ফোল্ডারে সেভ হয়েছে!"),
-            backgroundColor: Colors.green,
-          ),
+          const SnackBar(content: Text("✅ ভিডিওটি Movies/AuraFilm AI ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
         );
       }
     } catch (_) {
@@ -517,10 +656,7 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
         await File(widget.videoPath!).copy("${dlDir.path}/$filename");
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("✅ ভিডিওটি Download ফোল্ডারে সেভ হয়েছে!"),
-              backgroundColor: Colors.green,
-            ),
+            const SnackBar(content: Text("✅ ভিডিওটি Download ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
           );
         }
       } catch (err) {
@@ -577,10 +713,7 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
             icon: _isSaving
                 ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED)))
                 : const Icon(Icons.download_rounded, size: 16),
-            label: Text(
-              _isSaving ? "সেভ হচ্ছে..." : "📥 Save to Gallery",
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-            ),
+            label: Text(_isSaving ? "সেভ হচ্ছে..." : "📥 Save to Gallery", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
             onPressed: _isSaving ? null : _saveToGallery,
           ),
         ),
