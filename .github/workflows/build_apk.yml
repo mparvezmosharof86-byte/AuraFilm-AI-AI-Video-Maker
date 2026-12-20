@@ -1,0 +1,53 @@
+name: Build AuraFilm AI APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.22.x'
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Android Skeleton
+        run: |
+          mkdir -p temp_backup
+          cp pubspec.yaml temp_backup/
+          cp -r lib temp_backup/
+          flutter create --org com.aurafilm.ai --project-name aurafilm_ai --platforms android .
+          cp temp_backup/pubspec.yaml .
+          cp -r temp_backup/lib .
+          rm -rf temp_backup
+
+      - name: Add Android Permissions
+        run: |
+          sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>\n    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>' android/app/src/main/AndroidManifest.xml
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Build Release APK
+        run: flutter build apk --release
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraFilm-AI-Release-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
