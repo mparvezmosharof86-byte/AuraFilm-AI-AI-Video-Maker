@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -94,35 +95,55 @@ class ChatSession {
 
 class ChatMessage {
   final bool isUser;
-  final String text;
-  final String? videoUrl;
-  final String? localVideoPath;
-  final String? selectedImagePath;
-  final bool isLoading;
+  String text;
+  String? videoUrl;
+  String? vaultPath; // গোপন .aura ফাইল পাথ
+  String? selectedImagePath;
+  bool isThinking;
+  String? pendingJobId;
+  int progressPercent;
+  String? progressText;
+  Map<String, dynamic>? proposedPlan; // এআই প্রপোজাল ডাটা
+  bool planHandled;
 
   ChatMessage({
     required this.isUser,
     required this.text,
     this.videoUrl,
-    this.localVideoPath,
+    this.vaultPath,
     this.selectedImagePath,
-    this.isLoading = false,
+    this.isThinking = false,
+    this.pendingJobId,
+    this.progressPercent = 0,
+    this.progressText,
+    this.proposedPlan,
+    this.planHandled = false,
   });
 
   Map<String, dynamic> toJson() => {
     'isUser': isUser,
     'text': text,
     'videoUrl': videoUrl,
-    'localVideoPath': localVideoPath,
+    'vaultPath': vaultPath,
     'selectedImagePath': selectedImagePath,
+    'pendingJobId': pendingJobId,
+    'progressPercent': progressPercent,
+    'progressText': progressText,
+    'proposedPlan': proposedPlan,
+    'planHandled': planHandled,
   };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
-    isUser: json['isUser'],
-    text: json['text'],
+    isUser: json['isUser'] ?? false,
+    text: json['text'] ?? '',
     videoUrl: json['videoUrl'],
-    localVideoPath: json['localVideoPath'],
+    vaultPath: json['vaultPath'],
     selectedImagePath: json['selectedImagePath'],
+    pendingJobId: json['pendingJobId'],
+    progressPercent: json['progressPercent'] ?? 0,
+    progressText: json['progressText'],
+    proposedPlan: json['proposedPlan'] != null ? Map<String, dynamic>.from(json['proposedPlan']) : null,
+    planHandled: json['planHandled'] ?? false,
   );
 }
 
@@ -142,65 +163,123 @@ class _MainAppScreenState extends State<MainAppScreen> {
   String _deviceId = "loading...";
   String _userEmail = "user@aurafilm.ai";
   int _secondsLeft = 10;
-  bool _isGenerating = false;
+  bool _isSending = false;
   File? _attachedImage;
 
   List<ChatSession> _sessions = [];
   late ChatSession _currentSession;
+  final Map<String, Timer> _activePollers = {};
+
+  final List<Map<String, String>> _suggestions = [
+    {"icon": "🎨", "title": "৩ডি কার্টুন গল্প", "prompt": "৩ডি কার্টুন স্টাইলে একটি ছোট ছেলে ও তার পোষা বিড়ালের মজার বন্ধুত্বের ভিডিও বানাও"},
+    {"icon": "🌆", "title": "নিয়ন সাইবারপাঙ্ক", "prompt": "বৃষ্টির রাতে নিয়ন আলোর শহরের রাস্তায় একটি স্পোর্টস কার ছুটে চলার সিনেমাটিক ভিডিও"},
+    {"icon": "🏔️", "title": "প্রকৃতি ও ঈগল", "prompt": "বরফ ঢাকা পাহাড়ের চূড়ার ওপর দিয়ে উড়ে যাওয়া সোনালী ঈগলের ড্রোন শট ভিডিও"},
+    {"icon": "✨", "title": "ছবিতে প্রাণ আনুন", "prompt": "আমার আপলোড করা ছবিটিতে বাস্তবসম্মত মুভমেন্ট ও সিনেমাটিক আলো যোগ করো"},
+  ];
 
   @override
   void initState() {
     super.initState();
-    _createNewSession(isInitial: true);
+    _currentSession = _buildEmptySession();
+    _sessions.add(_currentSession);
     _loadSavedSessions();
     _initDeviceAndStatus();
   }
 
-  void _createNewSession({bool isInitial = false}) {
-    final newSession = ChatSession(
+  @override
+  void dispose() {
+    for (var t in _activePollers.values) {
+      t.cancel();
+    }
+    super.dispose();
+  }
+
+  ChatSession _buildEmptySession() {
+    return ChatSession(
       id: "session_${DateTime.now().millisecondsSinceEpoch}",
       title: "নতুন চ্যাট",
       timestamp: DateTime.now(),
       messages: [
         ChatMessage(
           isUser: false,
-          text: "স্বাগতম AuraFilm AI তে! 🎬\nআমি আপনার এআই ভিডিও ডিরেক্টর। যেকোনো দৃশ্য বাংলায় বা ইংরেজিতে লিখুন অথবা 📷 ক্যামেরা বা গ্যালারি থেকে ছবি যুক্ত করুন—আমি সরাসরি সাউন্ডসহ আসল সিনেমাটিক ভিডিও বানিয়ে দেব!",
+          text: "স্বাগতম AuraFilm AI তে! 🎬\nআমি আপনার এআই ভিডিও ডিরেক্টর। নিচে যেকোনো আইডিয়া সিলেক্ট করুন অথবা নিজের ভাষায় লিখে বা ছবি দিয়ে ভিডিও বানানোর নির্দেশ দিন!",
         )
       ],
     );
+  }
 
+  void _createNewSession() {
+    final newSession = _buildEmptySession();
     setState(() {
       _currentSession = newSession;
-      if (!isInitial) {
-        _sessions.insert(0, _currentSession);
-        _saveSessions();
-      }
+      _sessions.insert(0, _currentSession);
+      _attachedImage = null;
     });
+    _saveSessions();
   }
 
   Future<void> _loadSavedSessions() async {
     final prefs = await SharedPreferences.getInstance();
-    final data = prefs.getString("saved_sessions");
+    final data = prefs.getString("saved_sessions_v2");
     if (data != null) {
       try {
         final List decoded = jsonDecode(data);
-        setState(() {
-          _sessions = decoded.map((s) => ChatSession.fromJson(s)).toList();
-          if (_sessions.isNotEmpty) {
+        if (decoded.isNotEmpty) {
+          setState(() {
+            _sessions = decoded.map((s) => ChatSession.fromJson(s)).toList();
             _currentSession = _sessions.first;
-          }
-        });
+          });
+          _resumePendingJobs();
+          return;
+        }
       } catch (_) {}
-    }
-    if (_sessions.isEmpty) {
-      _sessions.add(_currentSession);
     }
   }
 
   Future<void> _saveSessions() async {
+    // নিশ্চিত করা যে বর্তমান সেশনটি সবসময় লিস্টে আছে
+    if (!_sessions.any((s) => s.id == _currentSession.id)) {
+      _sessions.insert(0, _currentSession);
+    }
     final prefs = await SharedPreferences.getInstance();
     final encoded = jsonEncode(_sessions.map((s) => s.toJson()).toList());
-    await prefs.setString("saved_sessions", encoded);
+    await prefs.setString("saved_sessions_v2", encoded);
+  }
+
+  void _resumePendingJobs() {
+    for (var session in _sessions) {
+      for (var msg in session.messages) {
+        if (msg.pendingJobId != null && msg.videoUrl == null) {
+          _startPollingJob(session, msg, msg.pendingJobId!);
+        }
+      }
+    }
+  }
+
+  Future<void> _deleteSession(int index) async {
+    final target = _sessions[index];
+    final isCurrent = target.id == _currentSession.id;
+
+    // চ্যাটের সাথে যুক্ত সব গোপন .aura ফাইল ফোন থেকে মুছে ফেলা
+    for (var msg in target.messages) {
+      if (msg.vaultPath != null) {
+        try {
+          final f = File(msg.vaultPath!);
+          if (await f.exists()) await f.delete();
+        } catch (_) {}
+      }
+    }
+
+    setState(() {
+      _sessions.removeAt(index);
+      if (_sessions.isEmpty) {
+        _currentSession = _buildEmptySession();
+        _sessions.insert(0, _currentSession); // হিস্ট্রিতে সাথে সাথে যুক্ত!
+      } else if (isCurrent) {
+        _currentSession = _sessions.first;
+      }
+    });
+    await _saveSessions();
   }
 
   Future<void> _initDeviceAndStatus() async {
@@ -219,7 +298,6 @@ class _MainAppScreenState extends State<MainAppScreen> {
       _deviceId = devId;
       _userEmail = prefs.getString("email") ?? "user_${devId.substring(0, 6)}@gmail.com";
     });
-
     _fetchUserStatus();
   }
 
@@ -236,9 +314,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
           _secondsLeft = data["seconds_remaining_today"] ?? 0;
         });
       }
-    } catch (e) {
-      debugPrint("Status error: $e");
-    }
+    } catch (_) {}
   }
 
   void _showMediaPickerSheet(BuildContext context, bool isDark) {
@@ -260,24 +336,9 @@ class _MainAppScreenState extends State<MainAppScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
-                    _buildMediaOption(
-                      icon: Icons.camera_alt_rounded,
-                      label: "ক্যামেরা",
-                      color: const Color(0xFF7C3AED),
-                      onTap: () => _pickImage(ImageSource.camera),
-                    ),
-                    _buildMediaOption(
-                      icon: Icons.photo_library_rounded,
-                      label: "গ্যালারি",
-                      color: const Color(0xFF4F46E5),
-                      onTap: () => _pickImage(ImageSource.gallery),
-                    ),
-                    _buildMediaOption(
-                      icon: Icons.folder_open_rounded,
-                      label: "ফাইল",
-                      color: const Color(0xFF059669),
-                      onTap: () => _pickImage(ImageSource.gallery),
-                    ),
+                    _buildMediaOption(Icons.camera_alt_rounded, "ক্যামেরা", const Color(0xFF7C3AED), () => _pickImage(ImageSource.camera)),
+                    _buildMediaOption(Icons.photo_library_rounded, "গ্যালারি", const Color(0xFF4F46E5), () => _pickImage(ImageSource.gallery)),
+                    _buildMediaOption(Icons.folder_open_rounded, "ফাইল", const Color(0xFF059669), () => _pickImage(ImageSource.gallery)),
                   ],
                 ),
               ],
@@ -288,7 +349,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
     );
   }
 
-  Widget _buildMediaOption({required IconData icon, required String label, required Color color, required VoidCallback onTap}) {
+  Widget _buildMediaOption(IconData icon, String label, Color color, VoidCallback onTap) {
     return GestureDetector(
       onTap: () {
         Navigator.pop(context);
@@ -296,11 +357,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
       },
       child: Column(
         children: [
-          CircleAvatar(
-            radius: 28,
-            backgroundColor: color.withAlpha(40),
-            child: Icon(icon, color: color, size: 28),
-          ),
+          CircleAvatar(radius: 28, backgroundColor: color.withAlpha(40), child: Icon(icon, color: color, size: 28)),
           const SizedBox(height: 8),
           Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ],
@@ -311,146 +368,312 @@ class _MainAppScreenState extends State<MainAppScreen> {
   Future<void> _pickImage(ImageSource source) async {
     try {
       final XFile? file = await _picker.pickImage(source: source, imageQuality: 85);
-      if (file != null) {
-        setState(() {
-          _attachedImage = File(file.path);
-        });
-      }
-    } catch (e) {
-      debugPrint("Image picker error: $e");
+      if (file != null) setState(() => _attachedImage = File(file.path));
+    } catch (_) {}
+  }
+
+  // ফ্রি ক্রেডিট পপ-আপ (আপাতত শো হিসেবে ১টি টাস্ক)
+  void _showFreeCreditsSheet(BuildContext context, bool isDark) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF111827) : Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text("🎁 ফ্রি ক্রেডিট অর্জন করুন", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(color: const Color(0xFF7C3AED).withAlpha(30), borderRadius: BorderRadius.circular(12)),
+                      child: Text("ব্যালেন্স: $_secondsLeft s", style: const TextStyle(color: Color(0xFF7C3AED), fontWeight: FontWeight.bold, fontSize: 12)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text("নিচের টাস্কগুলো সম্পন্ন করে বিনামূল্যে ভিডিও তৈরির সেকেন্ড সংগ্রহ করুন:", style: TextStyle(fontSize: 12, color: isDark ? Colors.grey : Colors.black54)),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFF7C3AED).withAlpha(80)),
+                  ),
+                  child: Row(
+                    children: [
+                      const CircleAvatar(backgroundColor: Color(0xFF7C3AED), child: Icon(Icons.play_arrow_rounded, color: Colors.white)),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text("১টি ভিডিও বিজ্ঞাপন দেখুন", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+                            Text("+১ সেকেন্ড ফ্রি ভিডিও ক্রেডিট পাবেন", style: TextStyle(fontSize: 11, color: Colors.green)),
+                          ],
+                        ),
+                      ),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF7C3AED), foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text("⏳ বিজ্ঞাপন লোড হচ্ছে... (AdMob সেটআপের পর এখানে সরাসরি অ্যাড চলবে)"),
+                              duration: Duration(seconds: 3),
+                            ),
+                          );
+                        },
+                        child: const Text("Watch", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _sendMessage([String? overridePrompt]) async {
+    final rawText = overridePrompt ?? _promptController.text.trim();
+    if (rawText.isEmpty && _attachedImage == null) return;
+    if (_isSending) return;
+
+    final String userPrompt = rawText.isEmpty ? "এই ছবিটি দিয়ে একটি সুন্দর সিনেমাটিক ভিডিও তৈরি করো" : rawText;
+    final File? imageFile = _attachedImage;
+
+    // সেশন হিস্ট্রিতে নিশ্চিতভাবে সেভ করা
+    if (!_sessions.any((s) => s.id == _currentSession.id)) {
+      _sessions.insert(0, _currentSession);
     }
-  }
-
-  int _calculateNeededDuration(String prompt) {
-    final words = prompt.split(' ').length;
-    if (words > 25) return 10;
-    if (words > 12) return 8;
-    return 5;
-  }
-
-  Future<void> _handleSend() async {
-    final prompt = _promptController.text.trim();
-    if (prompt.isEmpty && _attachedImage == null) return;
-    if (_isGenerating) return;
-
-    final String finalPrompt = prompt.isEmpty ? "High quality realistic motion of the uploaded image" : prompt;
-    final int neededSeconds = _calculateNeededDuration(finalPrompt);
-
     if (_currentSession.title == "নতুন চ্যাট") {
-      setState(() {
-        _currentSession.title = finalPrompt.length > 20 ? "${finalPrompt.substring(0, 20)}..." : finalPrompt;
-      });
+      _currentSession.title = userPrompt.length > 22 ? "${userPrompt.substring(0, 22)}..." : userPrompt;
     }
 
-    if (_secondsLeft <= 0) {
-      setState(() {
-        _currentSession.messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
-        _currentSession.messages.add(ChatMessage(
-          isUser: false,
-          text: "⚠️ আপনার আজকের ফ্রি ব্যালেন্স শেষ! নতুন কোটা পেতে কাল পর্যন্ত অপেক্ষা করুন অথবা প্রিমিয়াম আনলিমিটেড সাবস্ক্রিপশন নিন।",
-        ));
-      });
-      _promptController.clear();
-      _attachedImage = null;
-      _saveSessions();
-      _scrollToBottom();
-      return;
-    }
+    // পূর্বের চ্যাট হিস্ট্রি সংগ্রহ (এআই মেমোরির জন্য)
+    final historyPayload = _currentSession.messages
+        .where((m) => !m.isThinking)
+        .map((m) => {"isUser": m.isUser, "text": m.text})
+        .toList();
 
-    int durationToGenerate = neededSeconds;
-
-    if (neededSeconds > _secondsLeft) {
-      durationToGenerate = _secondsLeft;
-      _currentSession.messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
-      _currentSession.messages.add(ChatMessage(
-        isUser: false,
-        text: "💡 আপনার দৃশ্যের জন্য $neededSeconds সেকেন্ড প্রয়োজন ছিল, কিন্তু আপনার ব্যালেন্সে বাকি আছে $_secondsLeft সেকেন্ড। তাই আমি আপনার বাকি সম্পূর্ণ $_secondsLeft সেকেন্ড ব্যবহার করে সর্বোচ্চ সিনেমাটিক দৃশ্য তৈরি করছি...",
-      ));
-    } else {
-      _currentSession.messages.add(ChatMessage(isUser: true, text: finalPrompt, selectedImagePath: _attachedImage?.path));
-    }
-
-    final imageToSend = _attachedImage;
     setState(() {
-      _isGenerating = true;
+      _isSending = true;
+      _currentSession.messages.add(ChatMessage(
+        isUser: true,
+        text: userPrompt,
+        selectedImagePath: imageFile?.path,
+      ));
       _currentSession.messages.add(ChatMessage(
         isUser: false,
-        text: "🎬 $durationToGenerate সেকেন্ডের সিনেমাটিক ভিডিও ও Meta সাউন্ড তৈরি হচ্ছে...",
-        isLoading: true,
+        text: "চিন্তা করছে...",
+        isThinking: true,
       ));
       _promptController.clear();
       _attachedImage = null;
     });
-
+    _saveSessions();
     _scrollToBottom();
 
     try {
-      String? uploadedImageUrl;
-      if (imageToSend != null) {
-        final bytes = await imageToSend.readAsBytes();
-        uploadedImageUrl = "data:image/jpeg;base64,${base64Encode(bytes)}";
-      }
-
       final res = await http.post(
-        Uri.parse("$_backendUrl/generate"),
+        Uri.parse("$_backendUrl/interact"),
         headers: {"Content-Type": "application/json"},
         body: jsonEncode({
           "user_id": _deviceId,
           "user_email": _userEmail,
-          "prompt": finalPrompt,
-          "image_url": uploadedImageUrl,
-          "duration_seconds": durationToGenerate,
+          "message": userPrompt,
+          "history": historyPayload,
+          "has_image": imageFile != null,
         }),
       );
 
-      _currentSession.messages.removeWhere((m) => m.isLoading);
+      _currentSession.messages.removeWhere((m) => m.isThinking);
 
       if (res.statusCode == 200) {
         final data = jsonDecode(utf8.decode(res.bodyBytes));
-        final videoUrl = data["video_url"];
-        final newBalance = data["seconds_remaining_today"] ?? 0;
-
-        final localPath = await _downloadAndCacheVideo(videoUrl);
-
+        final intent = data["intent"] ?? "chat";
+        final replyMsg = data["reply_message"] ?? "";
         setState(() {
-          _secondsLeft = newBalance;
-          _currentSession.messages.add(ChatMessage(
-            isUser: false,
-            text: "✅ আপনার $durationToGenerate সেকেন্ডের ভিডিও সফলভাবে তৈরি হয়েছে!",
-            videoUrl: videoUrl,
-            localVideoPath: localPath,
-          ));
+          _secondsLeft = data["seconds_remaining_today"] ?? _secondsLeft;
         });
+
+        if (intent == "plan_video") {
+          data["original_prompt"] = userPrompt;
+          data["attached_image_path"] = imageFile?.path;
+          setState(() {
+            _currentSession.messages.add(ChatMessage(
+              isUser: false,
+              text: replyMsg,
+              proposedPlan: data,
+              planHandled: false,
+            ));
+          });
+        } else {
+          setState(() {
+            _currentSession.messages.add(ChatMessage(isUser: false, text: replyMsg));
+          });
+        }
       } else {
         final err = jsonDecode(utf8.decode(res.bodyBytes));
         setState(() {
-          _currentSession.messages.add(ChatMessage(
-            isUser: false,
-            text: "❌ সমস্যা হয়েছে: ${err['detail'] ?? 'ভিডিও তৈরি ব্যর্থ হয়েছে'}",
-          ));
+          _currentSession.messages.add(ChatMessage(isUser: false, text: "⚠️ ${err['detail'] ?? 'সমস্যা হয়েছে'}"));
         });
       }
     } catch (e) {
-      _currentSession.messages.removeWhere((m) => m.isLoading);
+      _currentSession.messages.removeWhere((m) => m.isThinking);
       setState(() {
-        _currentSession.messages.add(ChatMessage(
-          isUser: false,
-          text: "❌ নেটওয়ার্ক ত্রুটি: সার্ভারের সাথে সংযোগ করা যায়নি।",
-        ));
+        _currentSession.messages.add(ChatMessage(isUser: false, text: "❌ নেটওয়ার্ক ত্রুটি: সার্ভারের সাথে সংযোগ করা যায়নি।"));
       });
     } finally {
-      setState(() => _isGenerating = false);
+      setState(() => _isSending = false);
       _saveSessions();
       _scrollToBottom();
     }
   }
 
-  Future<String?> _downloadAndCacheVideo(String url) async {
+  Future<void> _confirmAndStartJob(ChatMessage planMsg) async {
+    final plan = planMsg.proposedPlan;
+    if (plan == null || planMsg.planHandled) return;
+
+    setState(() {
+      planMsg.planHandled = true;
+    });
+
+    final int dur = plan["final_seconds"] ?? 10;
+    final List scenes = plan["scenes"] ?? [plan["original_prompt"]];
+    final String? imgPath = plan["attached_image_path"];
+
+    String? imgB64;
+    if (imgPath != null && await File(imgPath).exists()) {
+      final bytes = await File(imgPath).readAsBytes();
+      imgB64 = "data:image/jpeg;base64,${base64Encode(bytes)}";
+    }
+
+    final jobMsg = ChatMessage(
+      isUser: false,
+      text: "🚀 ব্যাকগ্রাউন্ডে আপনার $dur সেকেন্ডের সিনেমাটিক ভিডিও তৈরি শুরু হয়েছে! আপনি চাইলে অ্যাপ কেটে অন্য কাজ করতে পারেন।",
+      progressPercent: 5,
+      progressText: "Starting cloud engine...",
+    );
+
+    setState(() {
+      _currentSession.messages.add(jobMsg);
+    });
+    _saveSessions();
+    _scrollToBottom();
+
+    try {
+      final res = await http.post(
+        Uri.parse("$_backendUrl/start-video-job"),
+        headers: {"Content-Type": "application/json"},
+        body: jsonEncode({
+          "user_id": _deviceId,
+          "user_email": _userEmail,
+          "original_prompt": plan["original_prompt"] ?? "AI Video",
+          "scenes": scenes,
+          "duration_seconds": dur,
+          "image_url": imgB64,
+          "notif_title": plan["notif_title"] ?? "🎬 AuraFilm AI",
+          "notif_body": plan["notif_body"] ?? "আপনার ভিডিও তৈরি সম্পন্ন হয়েছে!",
+        }),
+      );
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(utf8.decode(res.bodyBytes));
+        final jobId = data["job_id"];
+        setState(() {
+          _secondsLeft = data["seconds_remaining_today"] ?? _secondsLeft;
+          jobMsg.pendingJobId = jobId;
+        });
+        await _saveSessions();
+        _startPollingJob(_currentSession, jobMsg, jobId);
+      } else {
+        final err = jsonDecode(utf8.decode(res.bodyBytes));
+        setState(() {
+          jobMsg.text = "❌ শুরু করা যায়নি: ${err['detail']}";
+          jobMsg.progressPercent = 0;
+        });
+        _saveSessions();
+      }
+    } catch (e) {
+      setState(() {
+        jobMsg.text = "❌ নেটওয়ার্ক সমস্যা হয়েছে।";
+      });
+      _saveSessions();
+    }
+  }
+
+  void _startPollingJob(ChatSession session, ChatMessage msg, String jobId) {
+    _activePollers[jobId]?.cancel();
+    _activePollers[jobId] = Timer.periodic(const Duration(seconds: 4), (timer) async {
+      try {
+        final res = await http.get(Uri.parse("$_backendUrl/job-status/$jobId"));
+        if (res.statusCode == 200) {
+          final data = jsonDecode(utf8.decode(res.bodyBytes));
+          final status = data["status"];
+          final int pct = data["progress_percent"] ?? msg.progressPercent;
+          final String pText = data["progress_text"] ?? "";
+
+          if (status == "completed" && data["video_url"] != null) {
+            timer.cancel();
+            _activePollers.remove(jobId);
+
+            // অটো-ডাউনলোড করে গোপন .aura ভল্ট ফাইলে সেভ করা
+            final vaultFile = await _saveToHiddenVault(data["video_url"], jobId);
+
+            if (mounted) {
+              setState(() {
+                msg.pendingJobId = null;
+                msg.progressPercent = 100;
+                msg.text = "✅ আপনার ভিডিওটি সম্পূর্ণ তৈরি হয়ে গেছে!";
+                msg.videoUrl = data["video_url"];
+                msg.vaultPath = vaultFile;
+              });
+              _saveSessions();
+              _scrollToBottom();
+            }
+          } else if (status == "failed") {
+            timer.cancel();
+            _activePollers.remove(jobId);
+            if (mounted) {
+              setState(() {
+                msg.pendingJobId = null;
+                msg.text = "❌ দুঃখিত, ভিডিও তৈরিতে সমস্যা হয়েছে: $pText";
+              });
+              _saveSessions();
+            }
+          } else {
+            if (mounted) {
+              setState(() {
+                msg.progressPercent = pct;
+                msg.progressText = pText;
+              });
+            }
+          }
+        }
+      } catch (_) {}
+    });
+  }
+
+  // গোপন ফাইল হিসেবে অ্যাপের নিজস্ব মেমরিতে সেভ (.aura)
+  Future<String?> _saveToHiddenVault(String url, String jobId) async {
     try {
       final response = await http.get(Uri.parse(url));
       final dir = await getApplicationDocumentsDirectory();
-      final filename = "aurafilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
-      final file = File("${dir.path}/$filename");
+      final vaultDir = Directory("${dir.path}/vault");
+      if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
+      final file = File("${vaultDir.path}/aurafilm_$jobId.aura");
       await file.writeAsBytes(response.bodyBytes);
       return file.path;
     } catch (_) {
@@ -459,7 +682,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
   }
 
   void _scrollToBottom() {
-    Future.delayed(const Duration(milliseconds: 100), () {
+    Future.delayed(const Duration(milliseconds: 120), () {
       if (_scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
@@ -470,68 +693,42 @@ class _MainAppScreenState extends State<MainAppScreen> {
     });
   }
 
-  // প্রাইভেসি পলিসি ডায়ালগ
   void _showPrivacyPolicy(BuildContext context) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.privacy_tip_outlined, color: Color(0xFF7C3AED)),
-            SizedBox(width: 8),
-            Text("প্রাইভেসি পলিসি"),
-          ],
-        ),
+        title: const Row(children: [Icon(Icons.privacy_tip_outlined, color: Color(0xFF7C3AED)), SizedBox(width: 8), Text("প্রাইভেসি পলিসি")]),
         content: const SingleChildScrollView(
           child: Text(
             "AuraFilm AI ব্যবহারকারীর গোপনীয়তাকে সর্বোচ্চ গুরুত্ব দেয়।\n\n"
-            "১. ডাটা সংগ্রহ: আমরা শুধুমাত্র আপনার তৈরি করা প্রম্পট এবং পছন্দ অনুযায়ী আপলোড করা ছবি ব্যবহার করে ভিডিও তৈরি করি।\n"
-            "২. স্টোরেজ নীতি: সার্ভার থেকে ২৪ ঘণ্টা পর প্রসেস করা ভিডিও ফাইল স্বয়ংক্রিয়ভাবে মুছে ফেলা হয়। তবে আপনার নিজস্ব ডিভাইসে ভিডিও সংরক্ষিত থাকে।\n"
-            "৩. তৃতীয় পক্ষ: আমরা কোনো ব্যক্তিগত ডাটা বিক্রি বা বিজ্ঞাপন নেটওয়ার্কের সাথে শেয়ার করি না।\n"
-            "৪. প্লেস্টোর কমপ্লায়েন্স: এই অ্যাপটি Google Play Developer Policies সম্পূর্ণ অনুসরণ করে নির্মিত।",
+            "১. ডাটা নিরাপত্তা: আপনার লেখা প্রম্পট ও ছবি শুধুমাত্র ভিডিও তৈরির কাজে ব্যবহৃত হয়।\n"
+            "২. গোপন স্টোরেজ: ১ মিনিটের বেশি দৈর্ঘ্যের ভিডিও ফোনের নিজস্ব প্রাইভেট স্টোরেজে সুরক্ষিত থাকে এবং ক্লাউড সার্ভার থেকে মুছে যায়।\n"
+            "৩. থার্ড-পার্টি শেয়ারিং: কোনো ব্যক্তিগত তথ্য তৃতীয় পক্ষের সাথে বিক্রি বা শেয়ার করা হয় না।\n"
+            "৪. প্লেস্টোর কমপ্লায়েন্স: অ্যাপটি Google Play নীতিমালা সম্পূর্ণ মেনে চলে।",
             style: TextStyle(fontSize: 13, height: 1.5),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("বুঝেছি", style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("বুঝেছি", style: TextStyle(fontWeight: FontWeight.bold)))],
       ),
     );
   }
 
-  // হেল্প সেন্টার ডায়ালগ
   void _showHelpCenter(BuildContext context) {
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.help_outline_rounded, color: Color(0xFF4F46E5)),
-            SizedBox(width: 8),
-            Text("হেল্প সেন্টার ও সহায়তা"),
-          ],
-        ),
+        title: const Row(children: [Icon(Icons.help_outline_rounded, color: Color(0xFF4F46E5)), SizedBox(width: 8), Text("হেল্প সেন্টার")]),
         content: const SingleChildScrollView(
           child: Text(
-            "💡 সিনেমাটিক ভিডিও তৈরির টিপস:\n"
-            "• ক্যামেরার গতিবিধি উল্লেখ করুন (যেমন: Cinematic slow motion, Drone shot, Zoom in)।\n"
-            "• আলোর বিবরণ দিন (যেমন: Golden hour, Neon cyberpunk, Rainy atmospheric lighting)।\n\n"
-            "📧 কাস্টমার সাপোর্ট:\n"
-            "কোনো সমস্যা বা প্রিমিয়াম সাবস্ক্রিপশন সংক্রান্ত সহায়তার জন্য সরাসরি যোগাযোগ করুন:\n"
-            "ইমেইল: support@aurafilm.ai\n"
-            "সার্ভার স্ট্যাটাস: ৯৯.৯% অনলাইন",
+            "💡 দারুণ ভিডিও তৈরির কৌশল:\n"
+            "• গল্প বা দৃশ্যের বর্ণনা নিজের ভাষায় স্পষ্টভাবে লিখুন।\n"
+            "• এআই আপনার কথা অনুযায়ী সময় নির্ধারণ করে অনুমতি নেবে।\n"
+            "• ভিডিও তৈরি শুরু হলে অ্যাপ বন্ধ করলেও কাজ চলতে থাকবে।\n\n"
+            "📧 সাপোর্ট ইমেইল: support@aurafilm.ai",
             style: TextStyle(fontSize: 13, height: 1.5),
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text("ঠিক আছে", style: TextStyle(fontWeight: FontWeight.bold)),
-          ),
-        ],
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("ঠিক আছে", style: TextStyle(fontWeight: FontWeight.bold)))],
       ),
     );
   }
@@ -539,6 +736,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final showSuggestions = _currentSession.messages.length <= 1;
 
     return Scaffold(
       appBar: AppBar(
@@ -546,66 +744,51 @@ class _MainAppScreenState extends State<MainAppScreen> {
           children: [
             Container(
               padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFF4F46E5)]),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(Icons.movie_filter_rounded, size: 20, color: Colors.white),
+              decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFF4F46E5)]), borderRadius: BorderRadius.circular(10)),
+              child: const Icon(Icons.movie_filter_rounded, size: 18, color: Colors.white),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  "AuraFilm AI",
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
-                  ),
-                ),
-                Text(
-                  "AI Video Director",
-                  style: TextStyle(fontSize: 10, color: isDark ? Colors.grey : const Color(0xFF64748B)),
-                ),
+                Text("AuraFilm AI", style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: isDark ? Colors.white : const Color(0xFF0F172A))),
+                Text("AI Video Director", style: TextStyle(fontSize: 9, color: isDark ? Colors.grey : const Color(0xFF64748B))),
               ],
             ),
           ],
         ),
         actions: [
-          // সেকেন্ড কোটা ব্যাজ
+          // ক্রেডিট ব্যাজ
           Container(
-            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 11),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            margin: const EdgeInsets.symmetric(vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
               color: isDark ? const Color(0xFF064E3B) : const Color(0xFFDCFCE7),
               border: Border.all(color: isDark ? const Color(0xFF059669) : const Color(0xFF86EFAC)),
-              borderRadius: BorderRadius.circular(20),
+              borderRadius: BorderRadius.circular(16),
             ),
             child: Row(
               children: [
-                Icon(Icons.timer_outlined, size: 14, color: isDark ? const Color(0xFF34D399) : const Color(0xFF16A34A)),
-                const SizedBox(width: 4),
-                Text(
-                  "$_secondsLeft s",
-                  style: TextStyle(
-                    color: isDark ? const Color(0xFF34D399) : const Color(0xFF16A34A),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12,
-                  ),
-                ),
+                Icon(Icons.timer_outlined, size: 12, color: isDark ? const Color(0xFF34D399) : const Color(0xFF16A34A)),
+                const SizedBox(width: 3),
+                Text("$_secondsLeft s", style: TextStyle(color: isDark ? const Color(0xFF34D399) : const Color(0xFF16A34A), fontWeight: FontWeight.bold, fontSize: 11)),
               ],
             ),
           ),
-          // প্লাস বাটন (New Chat)
+          // 🎁 ফ্রি ক্রেডিট বাটন
           IconButton(
-            icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFF7C3AED), size: 26),
-            tooltip: "নতুন চ্যাট শুরু করুন",
-            onPressed: () => _createNewSession(),
+            icon: const Icon(Icons.card_giftcard_rounded, color: Colors.amber, size: 22),
+            tooltip: "ফ্রি ক্রেডিট",
+            onPressed: () => _showFreeCreditsSheet(context, isDark),
+          ),
+          // + নিউ চ্যাট বাটন
+          IconButton(
+            icon: const Icon(Icons.add_circle_outline_rounded, color: Color(0xFF7C3AED), size: 24),
+            tooltip: "নতুন চ্যাট",
+            onPressed: _createNewSession,
           ),
         ],
       ),
-      // ড্রয়ার মেনু (চ্যাট হিস্ট্রি ও সেটিংস)
       drawer: Drawer(
         backgroundColor: isDark ? const Color(0xFF111827) : Colors.white,
         child: SafeArea(
@@ -618,10 +801,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
                   children: [
                     Container(
                       padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFF4F46E5)]),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF7C3AED), Color(0xFF4F46E5)]), borderRadius: BorderRadius.circular(12)),
                       child: const Icon(Icons.movie_creation_outlined, color: Colors.white, size: 24),
                     ),
                     const SizedBox(width: 12),
@@ -629,7 +809,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text("AuraFilm AI", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: isDark ? Colors.white : Colors.black87)),
-                        Text("কন্ট্রোল ও সেটিংস", style: TextStyle(fontSize: 11, color: isDark ? Colors.grey : Colors.black54)),
+                        Text("চ্যাট হিস্ট্রি ও সেটিংস", style: TextStyle(fontSize: 11, color: isDark ? Colors.grey : Colors.black54)),
                       ],
                     ),
                   ],
@@ -660,39 +840,19 @@ class _MainAppScreenState extends State<MainAppScreen> {
                     final isCurrent = session.id == _currentSession.id;
                     return ListTile(
                       dense: true,
-                      leading: Icon(
-                        Icons.chat_bubble_outline_rounded,
-                        size: 18,
-                        color: isCurrent ? const Color(0xFF7C3AED) : Colors.grey,
-                      ),
+                      leading: Icon(Icons.chat_bubble_outline_rounded, size: 18, color: isCurrent ? const Color(0xFF7C3AED) : Colors.grey),
                       title: Text(
                         session.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
-                          color: isCurrent ? const Color(0xFF7C3AED) : (isDark ? Colors.white70 : Colors.black87),
-                        ),
+                        style: TextStyle(fontSize: 13, fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal, color: isCurrent ? const Color(0xFF7C3AED) : (isDark ? Colors.white70 : Colors.black87)),
                       ),
                       trailing: IconButton(
                         icon: const Icon(Icons.delete_outline_rounded, size: 16, color: Colors.grey),
-                        onPressed: () {
-                          setState(() {
-                            _sessions.removeAt(i);
-                            if (_sessions.isEmpty) {
-                              _createNewSession(isInitial: true);
-                            } else if (isCurrent) {
-                              _currentSession = _sessions.first;
-                            }
-                            _saveSessions();
-                          });
-                        },
+                        onPressed: () => _deleteSession(i),
                       ),
                       onTap: () {
-                        setState(() {
-                          _currentSession = session;
-                        });
+                        setState(() => _currentSession = session);
                         Navigator.pop(context);
                       },
                     );
@@ -700,29 +860,9 @@ class _MainAppScreenState extends State<MainAppScreen> {
                 ),
               ),
               const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.privacy_tip_outlined, size: 20),
-                title: const Text("প্রাইভেসি পলিসি", style: TextStyle(fontSize: 13)),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showPrivacyPolicy(context);
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.help_outline_rounded, size: 20),
-                title: const Text("হেল্প সেন্টার", style: TextStyle(fontSize: 13)),
-                onTap: () {
-                  Navigator.pop(context);
-                  _showHelpCenter(context);
-                },
-              ),
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  "Version 1.0.0 (Play Store Edition)",
-                  style: TextStyle(fontSize: 11, color: Colors.grey.withAlpha(150)),
-                ),
-              ),
+              ListTile(leading: const Icon(Icons.privacy_tip_outlined, size: 20), title: const Text("প্রাইভেসি পলিসি", style: TextStyle(fontSize: 13)), onTap: () { Navigator.pop(context); _showPrivacyPolicy(context); }),
+              ListTile(leading: const Icon(Icons.help_outline_rounded, size: 20), title: const Text("হেল্প সেন্টার", style: TextStyle(fontSize: 13)), onTap: () { Navigator.pop(context); _showHelpCenter(context); }),
+              Padding(padding: const EdgeInsets.all(16), child: Text("Version 1.2.0 (Wan 2.2 AI Engine)", style: TextStyle(fontSize: 11, color: Colors.grey.withAlpha(150)))),
             ],
           ),
         ),
@@ -733,15 +873,60 @@ class _MainAppScreenState extends State<MainAppScreen> {
             child: ListView.builder(
               controller: _scrollController,
               padding: const EdgeInsets.all(16),
-              itemCount: _currentSession.messages.length,
+              itemCount: _currentSession.messages.length + (showSuggestions ? 1 : 0),
               itemBuilder: (context, i) {
-                final msg = _currentSession.messages[i];
-                return _buildChatBubble(msg, isDark);
+                if (showSuggestions && i == _currentSession.messages.length) {
+                  return _buildSuggestionCards(isDark);
+                }
+                return _buildChatBubble(_currentSession.messages[i], isDark);
               },
             ),
           ),
           if (_attachedImage != null) _buildImagePreviewBar(isDark),
           _buildInputBar(isDark),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSuggestionCards(bool isDark) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(left: 4, bottom: 8),
+            child: Text("🔥 জনপ্রিয় আইডিয়া (ট্যাপ করে শুরু করুন):", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey)),
+          ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _suggestions.map((s) {
+              return GestureDetector(
+                onTap: () => _sendMessage(s["prompt"]),
+                child: Container(
+                  width: (MediaQuery.of(context).size.width - 42) / 2,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(s["icon"]!, style: const TextStyle(fontSize: 20)),
+                      const SizedBox(height: 6),
+                      Text(s["title"]!, style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: isDark ? Colors.white : Colors.black87)),
+                      const SizedBox(height: 2),
+                      Text(s["prompt"]!, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
         ],
       ),
     );
@@ -753,74 +938,97 @@ class _MainAppScreenState extends State<MainAppScreen> {
       color: isDark ? const Color(0xFF1E293B) : const Color(0xFFF1F5F9),
       child: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.file(_attachedImage!, width: 44, height: 44, fit: BoxFit.cover),
-          ),
+          ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.file(_attachedImage!, width: 44, height: 44, fit: BoxFit.cover)),
           const SizedBox(width: 10),
-          const Expanded(
-            child: Text("ছবি যুক্ত হয়েছে (Image-to-Video রেডি)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
-          ),
-          IconButton(
-            icon: const Icon(Icons.close_rounded, size: 18, color: Colors.grey),
-            onPressed: () => setState(() => _attachedImage = null),
-          ),
+          const Expanded(child: Text("ছবি যুক্ত হয়েছে (Image-to-Video রেডি)", style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500))),
+          IconButton(icon: const Icon(Icons.close_rounded, size: 18, color: Colors.grey), onPressed: () => setState(() => _attachedImage = null)),
         ],
       ),
     );
   }
 
   Widget _buildChatBubble(ChatMessage msg, bool isDark) {
-    Color bubbleBg;
-    Color textColor;
-
-    if (msg.isUser) {
-      bubbleBg = const Color(0xFF7C3AED);
-      textColor = Colors.white;
-    } else {
-      bubbleBg = isDark ? const Color(0xFF1E293B) : Colors.white;
-      textColor = isDark ? Colors.white : const Color(0xFF0F172A);
-    }
+    final bubbleBg = msg.isUser ? const Color(0xFF7C3AED) : (isDark ? const Color(0xFF1E293B) : Colors.white);
+    final textColor = msg.isUser ? Colors.white : (isDark ? Colors.white : const Color(0xFF0F172A));
 
     return Align(
       alignment: msg.isUser ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 6),
         padding: const EdgeInsets.all(14),
-        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.82),
+        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.84),
         decoration: BoxDecoration(
           color: bubbleBg,
           borderRadius: BorderRadius.circular(18),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withAlpha(isDark ? 50 : 15),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            )
-          ],
+          boxShadow: [BoxShadow(color: Colors.black.withAlpha(isDark ? 50 : 15), blurRadius: 8, offset: const Offset(0, 2))],
           border: (!msg.isUser && !isDark) ? Border.all(color: const Color(0xFFE2E8F0)) : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (msg.selectedImagePath != null) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(10),
-                child: Image.file(File(msg.selectedImagePath!), height: 120, width: double.infinity, fit: BoxFit.cover),
-              ),
+            if (msg.selectedImagePath != null && File(msg.selectedImagePath!).existsSync()) ...[
+              ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.file(File(msg.selectedImagePath!), height: 120, width: double.infinity, fit: BoxFit.cover)),
               const SizedBox(height: 8),
             ],
-            Text(msg.text, style: TextStyle(color: textColor, fontSize: 14, height: 1.4)),
-            if (msg.isLoading) ...[
-              const SizedBox(height: 12),
-              const Center(child: SpinKitThreeBounce(color: Color(0xFF7C3AED), size: 22)),
+            Text(msg.text, style: TextStyle(color: textColor, fontSize: 14, height: 1.45)),
+            if (msg.isThinking) ...[
+              const SizedBox(height: 10),
+              const Center(child: SpinKitThreeBounce(color: Color(0xFF7C3AED), size: 20)),
             ],
-            if (msg.localVideoPath != null || msg.videoUrl != null) ...[
+            // এআই প্রপোজাল বাটন
+            if (msg.proposedPlan != null && !msg.planHandled) ...[
+              const SizedBox(height: 12),
+              if (msg.proposedPlan!["can_proceed"] == true)
+                Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF7C3AED), foregroundColor: Colors.white, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                        icon: const Icon(Icons.movie_creation_rounded, size: 16),
+                        label: const Text("তৈরি শুরু করুন", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        onPressed: () => _confirmAndStartJob(msg),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.grey, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                      onPressed: () {
+                        setState(() => msg.planHandled = true);
+                        _saveSessions();
+                      },
+                      child: const Text("বাতিল", style: TextStyle(fontSize: 12)),
+                    ),
+                  ],
+                )
+              else
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.amber, foregroundColor: Colors.black, shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                  icon: const Icon(Icons.card_giftcard_rounded, size: 16),
+                  label: const Text("ফ্রি ক্রেডিট নিন", style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  onPressed: () => _showFreeCreditsSheet(context, isDark),
+                ),
+            ],
+            // ব্যাকগ্রাউন্ড লাইভ প্রগ্রেস বার
+            if (msg.pendingJobId != null && msg.videoUrl == null) ...[
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: LinearProgressIndicator(value: msg.progressPercent / 100.0, minHeight: 8, backgroundColor: Colors.grey.withAlpha(50), color: const Color(0xFF7C3AED)),
+              ),
+              const SizedBox(height: 6),
+              Text("${msg.progressPercent}% • ${msg.progressText ?? 'প্রসেসিং চলছে...'}", style: const TextStyle(fontSize: 11, color: Colors.purpleAccent, fontWeight: FontWeight.bold)),
+            ],
+            // সম্পন্ন ভিডিও প্লেয়ার (.aura ফাইল থেকে)
+            if (msg.vaultPath != null || msg.videoUrl != null) ...[
               const SizedBox(height: 12),
               VideoPlayerBubble(
-                videoPath: msg.localVideoPath,
+                vaultPath: msg.vaultPath,
                 videoUrl: msg.videoUrl,
                 isDark: isDark,
+                onCached: (path) {
+                  msg.vaultPath = path;
+                  _saveSessions();
+                },
               ),
             ],
           ],
@@ -842,10 +1050,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
             IconButton(
               icon: Container(
                 padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1F2937) : const Color(0xFFF1F5F9),
-                  shape: BoxShape.circle,
-                ),
+                decoration: BoxDecoration(color: isDark ? const Color(0xFF1F2937) : const Color(0xFFF1F5F9), shape: BoxShape.circle),
                 child: const Icon(Icons.add_a_photo_rounded, size: 20, color: Color(0xFF7C3AED)),
               ),
               onPressed: () => _showMediaPickerSheet(context, isDark),
@@ -855,7 +1060,7 @@ class _MainAppScreenState extends State<MainAppScreen> {
                 controller: _promptController,
                 style: TextStyle(color: isDark ? Colors.white : const Color(0xFF0F172A), fontSize: 14),
                 decoration: InputDecoration(
-                  hintText: "ভিডিওর দৃশ্য বর্ণনা করুন...",
+                  hintText: "এআই-এর সাথে কথা বলুন বা ভিডিও বর্ণনা দিন...",
                   hintStyle: TextStyle(color: isDark ? Colors.grey : const Color(0xFF94A3B8), fontSize: 13),
                   border: InputBorder.none,
                   filled: true,
@@ -868,10 +1073,8 @@ class _MainAppScreenState extends State<MainAppScreen> {
             ),
             const SizedBox(width: 6),
             IconButton(
-              icon: _isGenerating
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED)))
-                  : const Icon(Icons.send_rounded, color: Color(0xFF7C3AED)),
-              onPressed: _isGenerating ? null : _handleSend,
+              icon: _isSending ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED))) : const Icon(Icons.send_rounded, color: Color(0xFF7C3AED)),
+              onPressed: _isSending ? null : () => _sendMessage(),
             ),
           ],
         ),
@@ -881,11 +1084,12 @@ class _MainAppScreenState extends State<MainAppScreen> {
 }
 
 class VideoPlayerBubble extends StatefulWidget {
-  final String? videoPath;
+  final String? vaultPath;
   final String? videoUrl;
   final bool isDark;
+  final Function(String)? onCached;
 
-  const VideoPlayerBubble({super.key, this.videoPath, this.videoUrl, required this.isDark});
+  const VideoPlayerBubble({super.key, this.vaultPath, this.videoUrl, required this.isDark, this.onCached});
 
   @override
   State<VideoPlayerBubble> createState() => _VideoPlayerBubbleState();
@@ -895,18 +1099,22 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
   VideoPlayerController? _videoController;
   ChewieController? _chewieController;
   bool _isSaving = false;
+  String? _localPath;
 
   @override
   void initState() {
     super.initState();
+    _localPath = widget.vaultPath;
     _initPlayer();
   }
 
   Future<void> _initPlayer() async {
-    if (widget.videoPath != null) {
-      _videoController = VideoPlayerController.file(File(widget.videoPath!));
+    if (_localPath != null && await File(_localPath!).exists()) {
+      _videoController = VideoPlayerController.file(File(_localPath!));
     } else if (widget.videoUrl != null) {
+      // স্ট্রিম করার পাশাপাশি অটো-ক্যাশ করে .aura ফাইল তৈরি করা
       _videoController = VideoPlayerController.networkUrl(Uri.parse(widget.videoUrl!));
+      _autoCacheInBackground(widget.videoUrl!);
     }
 
     if (_videoController != null) {
@@ -922,38 +1130,52 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
     }
   }
 
+  Future<void> _autoCacheInBackground(String url) async {
+    try {
+      final response = await http.get(Uri.parse(url));
+      final dir = await getApplicationDocumentsDirectory();
+      final vaultDir = Directory("${dir.path}/vault");
+      if (!await vaultDir.exists()) await vaultDir.create(recursive: true);
+      final file = File("${vaultDir.path}/aurafilm_${DateTime.now().millisecondsSinceEpoch}.aura");
+      await file.writeAsBytes(response.bodyBytes);
+      _localPath = file.path;
+      widget.onCached?.call(file.path);
+    } catch (_) {}
+  }
+
   Future<void> _saveToGallery() async {
-    if (widget.videoPath == null) return;
+    if (_localPath == null || !await File(_localPath!).exists()) {
+      if (widget.videoUrl != null) {
+        setState(() => _isSaving = true);
+        await _autoCacheInBackground(widget.videoUrl!);
+      } else {
+        return;
+      }
+    }
     setState(() => _isSaving = true);
     try {
       final moviesDir = Directory('/storage/emulated/0/Movies/AuraFilm AI');
-      if (!await moviesDir.exists()) {
-        await moviesDir.create(recursive: true);
-      }
-      final filename = "aurafilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
-      await File(widget.videoPath!).copy("${moviesDir.path}/$filename");
+      if (!await moviesDir.exists()) await moviesDir.create(recursive: true);
+      final filename = "AuraFilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
+      await File(_localPath!).copy("${moviesDir.path}/$filename");
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("✅ ভিডিওটি Movies/AuraFilm AI ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
+          const SnackBar(content: Text("✅ গ্যালারি ও ফাইলে 'Movies/AuraFilm AI' ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
         );
       }
     } catch (_) {
       try {
         final dlDir = Directory('/storage/emulated/0/Download');
-        final filename = "aurafilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
-        await File(widget.videoPath!).copy("${dlDir.path}/$filename");
+        final filename = "AuraFilm_${DateTime.now().millisecondsSinceEpoch}.mp4";
+        await File(_localPath!).copy("${dlDir.path}/$filename");
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text("✅ ভিডিওটি Download ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
+            const SnackBar(content: Text("✅ ফোনের Download ফোল্ডারে সেভ হয়েছে!"), backgroundColor: Colors.green),
           );
         }
       } catch (err) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text("❌ সেভ ব্যর্থ: $err"), backgroundColor: Colors.red),
-          );
-        }
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("❌ সেভ ব্যর্থ: $err"), backgroundColor: Colors.red));
       }
     } finally {
       if (mounted) setState(() => _isSaving = false);
@@ -970,20 +1192,14 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
   @override
   Widget build(BuildContext context) {
     if (_chewieController == null || !_videoController!.value.isInitialized) {
-      return const SizedBox(
-        height: 180,
-        child: Center(child: SpinKitCircle(color: Color(0xFF7C3AED), size: 36)),
-      );
+      return const SizedBox(height: 180, child: Center(child: SpinKitCircle(color: Color(0xFF7C3AED), size: 36)));
     }
 
     return Column(
       children: [
         ClipRRect(
           borderRadius: BorderRadius.circular(14),
-          child: AspectRatio(
-            aspectRatio: _videoController!.value.aspectRatio,
-            child: Chewie(controller: _chewieController!),
-          ),
+          child: AspectRatio(aspectRatio: _videoController!.value.aspectRatio, child: Chewie(controller: _chewieController!)),
         ),
         const SizedBox(height: 8),
         SizedBox(
@@ -994,18 +1210,10 @@ class _VideoPlayerBubbleState extends State<VideoPlayerBubble> {
               foregroundColor: const Color(0xFF7C3AED),
               elevation: 0,
               padding: const EdgeInsets.symmetric(vertical: 8),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-                side: BorderSide(color: widget.isDark ? const Color(0xFF1E293B) : const Color(0xFFCBD5E1)),
-              ),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: widget.isDark ? const Color(0xFF1E293B) : const Color(0xFFCBD5E1))),
             ),
-            icon: _isSaving
-                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED)))
-                : const Icon(Icons.download_rounded, size: 16),
-            label: Text(
-              _isSaving ? "সেভ হচ্ছে..." : "📥 Save to Gallery",
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-            ),
+            icon: _isSaving ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF7C3AED))) : const Icon(Icons.download_rounded, size: 16),
+            label: Text(_isSaving ? "সেভ হচ্ছে..." : "📥 Save to Gallery", style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
             onPressed: _isSaving ? null : _saveToGallery,
           ),
         ),
