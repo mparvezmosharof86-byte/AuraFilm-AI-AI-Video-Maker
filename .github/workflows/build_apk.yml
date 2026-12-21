@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# গিটহাবে সরাসরি ডাইরেক্ট APK রিলিজ করার পারমিশন
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -56,10 +60,17 @@ jobs:
         run: flutter pub get
 
       - name: Build Release APK
-        run: flutter build apk --release --no-tree-shake-icons
+        run: |
+          flutter build apk --release --no-tree-shake-icons
+          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/AuraFilm-AI.apk
 
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
+      - name: Create Direct APK Release (No Zip)
+        uses: softprops/action-gh-release@v2
         with:
-          name: AuraFilm-AI-Release-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          tag_name: "v1.0.${{ github.run_number }}"
+          name: "AuraFilm AI Official APK (v1.0.${{ github.run_number }})"
+          draft: false
+          prerelease: false
+          files: build/app/outputs/flutter-apk/AuraFilm-AI.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
