@@ -50,7 +50,7 @@ jobs:
           cd android
           ./gradlew assembleRelease -x lint -x lintVitalRelease -x lintVitalAnalyzeRelease
           cd ..
-          cp android/app/build/outputs/apk/release/app-release.apk AuraFilm-AI.apk
+          find . -name "*release*.apk" -exec cp {} AuraFilm-AI.apk \;
 
       - name: Create Direct APK Release (No Zip)
         uses: softprops/action-gh-release@v2
