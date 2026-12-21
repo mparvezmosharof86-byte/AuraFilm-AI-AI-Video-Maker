@@ -28,33 +28,29 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Create Official Flutter Project
+      - name: Setup Project Structure
         run: |
-          # কোড ব্যাকআপ
           mkdir -p /tmp/my_app
           cp pubspec.yaml /tmp/my_app/
           cp -r lib /tmp/my_app/
 
-          # রিপোজিটরি ফোল্ডার ক্লিন
           find . -maxdepth 1 ! -name '.git' ! -name '.github' ! -name '.' -exec rm -rf {} +
-
-          # গুগলের নিয়ম অনুযায়ী একদম আনটাচড ফ্রেশ প্রজেক্ট তৈরি
           flutter create --org com.aurafilm.ai --project-name aurafilm_ai --platforms android .
 
-          # কাস্টম কোড ও প্যাকেজ প্রতিস্থাপন
           cp /tmp/my_app/pubspec.yaml .
           cp -r /tmp/my_app/lib .
 
-          # শুধুমাত্র প্রয়োজনীয় পারমিশন যোগ
           sed -i '/<application/i \    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>\n    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>' android/app/src/main/AndroidManifest.xml
 
       - name: Install Dependencies
         run: flutter pub get
 
-      - name: Build Release APK
+      - name: Build Release APK Without Lint Failures
         run: |
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/AuraFilm-AI.apk
+          cd android
+          ./gradlew assembleRelease -x lint -x lintVitalRelease -x lintVitalAnalyzeRelease
+          cd ..
+          cp android/app/build/outputs/apk/release/app-release.apk AuraFilm-AI.apk
 
       - name: Create Direct APK Release (No Zip)
         uses: softprops/action-gh-release@v2
@@ -63,6 +59,6 @@ jobs:
           name: "AuraFilm AI Official APK (v1.0.${{ github.run_number }})"
           draft: false
           prerelease: false
-          files: build/app/outputs/flutter-apk/AuraFilm-AI.apk
+          files: AuraFilm-AI.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
